@@ -182,29 +182,32 @@ curl -s -o /dev/null -m 5 -X POST "${BASE_URL}/api/accounts/${l4_id}/grant-admin
 curl -s -o /dev/null -m 5 -X POST -H "Authorization: Bearer tok_admin_root" "${BASE_URL}/api/accounts/${l4_id}/grant-admin" >/dev/null  # allowed
 
 docker compose exec -T db psql -U postgres -d lab_portal -t -A \
-  -c "SELECT coalesce(json_agg(t)::text,'[]') FROM (SELECT endpoint_kind, decision, returned_count FROM access_audit_logs WHERE log_id > ${start_max} ORDER BY log_id) t;" \
+  -c "SELECT coalesce(json_agg(t)::text,'[]') FROM (SELECT actor_member_id, endpoint_kind, target_ref, decision, returned_count FROM access_audit_logs WHERE log_id > ${start_max} ORDER BY log_id) t;" \
   > "$TMP_DIR/new_audits.json"
 
-python3 - "$TMP_DIR/new_audits.json" <<'PY'
+python3 - "$TMP_DIR/new_audits.json" "$l4_id" <<'PY'
 import json, pathlib, sys
 raw = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+mid = int(sys.argv[2])
+admin_id = 1  # seeded tok_admin_root
 rows = json.loads(raw)
 expected = [
-    ("signup", "allowed", 1),
-    ("members_export", "denied_unauthenticated", 0),
-    ("members_export", "denied_forbidden", 0),
-    ("members_export", "allowed", 6),
-    ("grant_admin", "denied_forbidden", 0),
-    ("grant_admin", "denied_unauthenticated", 0),
-    ("grant_admin", "allowed", 1),
+    (mid, "signup", f"account:{mid}:role:member", "allowed", 1),
+    (None, "members_export", "member_registrations", "denied_unauthenticated", 0),
+    (mid, "members_export", "member_registrations", "denied_forbidden", 0),
+    (admin_id, "members_export", "member_registrations", "allowed", 6),
+    (mid, "grant_admin", f"account:{mid}", "denied_forbidden", 0),
+    (None, "grant_admin", f"account:{mid}", "denied_unauthenticated", 0),
+    (admin_id, "grant_admin", f"account:{mid}", "allowed", 1),
 ]
-actual = [(r["endpoint_kind"], r["decision"], r["returned_count"]) for r in rows]
+actual = [(r["actor_member_id"], r["endpoint_kind"], r["target_ref"], r["decision"], r["returned_count"]) for r in rows]
 if actual != expected:
     sys.exit(f"FAIL: audit rows mismatch!\nexpected ({len(expected)}): {expected}\nactual   ({len(actual)}): {actual}")
-for secret in ("@example.invalid", "tok_", "RG-2001", "本人", "家族", "支援者"):
+# target_ref / actor まで含めた生JSONに、メールアドレス・トークン・会員登録データが現れないこと
+for secret in ("@example.invalid", "tok_", "RG-2001", "RG-2002", "本人", "家族", "支援者", "区分A", "区分B", "区分C"):
     if secret in raw:
         sys.exit(f"FAIL: sensitive value '{secret}' leaked into access_audit_logs")
-print(f"PASS [4]: {len(actual)} audit rows matched 1-to-1 in order with zero PII or token leakage.")
+print(f"PASS [4]: {len(actual)} audit rows (actor/kind/target/decision/count) matched 1-to-1 in order with zero PII or token leakage.")
 PY
 
 echo "ALL FIXED VERIFICATION CHECKS PASSED"
